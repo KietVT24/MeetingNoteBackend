@@ -5,29 +5,28 @@ import Payment from '../models/Payment.js';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || 'sk_test_mock');
 
+const PRICE_PER_SESSION = 5000; // VND per session
+
 class PaymentController {
   // Create payment intent for premium upgrade
   static async createPaymentIntent(req, res) {
     try {
-      const { amount = 99000 } = req.body; // Default 99,000 VND (mock)
+      const { amount = 49000 } = req.body;
       const userId = req.userId;
 
-      // Create payment intent
       const paymentIntent = await stripe.paymentIntents.create({
-        amount: amount, // Amount in smallest currency unit
+        amount: amount,
         currency: 'vnd',
-        metadata: {
-          userId: userId.toString()
-        }
+        metadata: { userId: userId.toString() }
       });
 
-      // Save payment record
       await Payment.create({
         userId,
         amount,
         currency: 'vnd',
         stripePaymentIntentId: paymentIntent.id,
-        status: 'pending'
+        status: 'pending',
+        packageType: 'premium',
       });
 
       res.json({
@@ -54,7 +53,6 @@ class PaymentController {
       return res.status(400).send(`Webhook Error: ${err.message}`);
     }
 
-    // Handle the event
     switch (event.type) {
       case 'payment_intent.succeeded':
         const paymentIntent = event.data.object;
@@ -74,17 +72,8 @@ class PaymentController {
   static async handlePaymentSuccess(paymentIntent) {
     try {
       const userId = parseInt(paymentIntent.metadata.userId);
-      
-      // Update payment status
       await Payment.updateStatus(paymentIntent.id, 'succeeded');
-
-      // Upgrade user to premium
-      await User.upgradeToPremium(
-        userId,
-        paymentIntent.customer,
-        paymentIntent.id
-      );
-
+      await User.upgradeToPremium(userId, paymentIntent.customer, paymentIntent.id);
       console.log(`✅ User ${userId} upgraded to premium`);
     } catch (error) {
       console.error('Handle payment success error:', error);
@@ -96,7 +85,6 @@ class PaymentController {
     try {
       const userId = req.userId;
       const payments = await Payment.findByUserId(userId);
-
       res.json({ payments });
     } catch (error) {
       console.error('Get payment history error:', error);
@@ -109,20 +97,19 @@ class PaymentController {
     try {
       const userId = req.userId;
 
-      // Create mock payment record
       const payment = await Payment.create({
         userId,
-        amount: 99000,
+        amount: 49000,
         currency: 'vnd',
         stripePaymentIntentId: `mock_${Date.now()}`,
-        status: 'succeeded'
+        status: 'succeeded',
+        packageType: 'premium',
       });
 
-      // Upgrade user to premium
-      await User.upgradeToPremium(userId, 'mock_customer', payment.stripe_payment_intent_id);
+      await User.setPremium(userId, 1);
 
       res.json({
-        message: 'Mock payment thành công! Tài khoản đã được nâng cấp lên Premium.',
+        message: 'Mock payment thành công! Tài khoản đã được nâng cấp lên Premium 1 tháng.',
         payment
       });
     } catch (error) {
@@ -131,45 +118,72 @@ class PaymentController {
     }
   }
 
-  // Submit payment (user clicked "Tôi đã chuyển khoản xong")
-  // Creates pending payment and sets user to pending_approval status
+  // Submit payment — packageType: 'premium' | 'custom_pack'
   static async submitPayment(req, res) {
     try {
       const userId = req.userId;
+      const { packageType = 'custom_pack', sessions } = req.body;
 
-      // Check if user already has pending payment
-      const user = await User.findById(userId);
-      if (user.payment_status === 'pending_approval') {
-        return res.status(400).json({ 
-          error: 'Bạn đã gửi yêu cầu thanh toán rồi. Vui lòng chờ admin xác nhận.',
+      // ── Premium ──────────────────────────────────────────────────────────
+      if (packageType === 'premium') {
+        const user = await User.findById(userId);
+
+        if (user.payment_status === 'pending_approval') {
+          return res.status(400).json({
+            error: 'Bạn đã gửi yêu cầu nâng cấp Premium rồi. Vui lòng chờ admin xác nhận.',
+            paymentStatus: 'pending_approval'
+          });
+        }
+        if (user.is_premium) {
+          return res.status(400).json({
+            error: 'Bạn đã là thành viên Premium.',
+            paymentStatus: 'approved'
+          });
+        }
+
+        const payment = await Payment.create({
+          userId,
+          amount: 49000,
+          currency: 'vnd',
+          stripePaymentIntentId: `transfer_premium_${Date.now()}`,
+          status: 'pending_approval',
+          packageType: 'premium',
+          sessionsRequested: null,
+        });
+
+        await User.submitPayment(userId);
+
+        return res.json({
+          message: 'Yêu cầu nâng cấp Premium đã được gửi! Vui lòng chờ admin xác nhận.',
+          payment,
           paymentStatus: 'pending_approval'
         });
       }
 
-      if (user.is_premium) {
-        return res.status(400).json({ 
-          error: 'Bạn đã là thành viên Premium.',
-          paymentStatus: 'approved'
-        });
+      // ── Custom Session Pack ───────────────────────────────────────────────
+      const sessionCount = parseInt(sessions);
+      if (!sessionCount || sessionCount < 1 || sessionCount > 500) {
+        return res.status(400).json({ error: 'Số lượt phải từ 1 đến 500' });
       }
 
-      // Create payment record with pending status
+      const amount = sessionCount * PRICE_PER_SESSION;
+
       const payment = await Payment.create({
         userId,
-        amount: 49000,
+        amount,
         currency: 'vnd',
-        stripePaymentIntentId: `transfer_${Date.now()}`,
-        status: 'pending_approval'
+        stripePaymentIntentId: `pack_custom_${Date.now()}`,
+        status: 'pending_pack',
+        packageType: 'custom_pack',
+        sessionsRequested: sessionCount,
       });
 
-      // Set user payment status to pending
-      await User.submitPayment(userId);
-
-      res.json({
-        message: 'Yêu cầu thanh toán đã được gửi! Vui lòng chờ admin xác nhận.',
+      return res.json({
+        message: `Yêu cầu mua ${sessionCount} lượt (${amount.toLocaleString('vi-VN')} VND) đã được gửi! Vui lòng chờ admin xác nhận.`,
         payment,
-        paymentStatus: 'pending_approval'
+        paymentStatus: 'pending_pack'
       });
+
     } catch (error) {
       console.error('Submit payment error:', error);
       res.status(500).json({ error: 'Lỗi gửi yêu cầu thanh toán' });

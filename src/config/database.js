@@ -33,17 +33,18 @@ pool.on("error", (err) => {
 // Initialize database schema
 async function initializeDatabase() {
   try {
-    // Users table - NEW
+    // Users table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS users (
         id SERIAL PRIMARY KEY,
         email VARCHAR(255) UNIQUE NOT NULL,
         password VARCHAR(255) NOT NULL,
         name VARCHAR(255) NOT NULL,
-        trial_count INTEGER DEFAULT 3,
+        session_count INTEGER DEFAULT 3,
         is_premium BOOLEAN DEFAULT FALSE,
         stripe_customer_id VARCHAR(255),
         stripe_subscription_id VARCHAR(255),
+        premium_expires_at TIMESTAMP,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
@@ -227,6 +228,65 @@ async function initializeDatabase() {
       END $$;
     `);
 
+    // Add session_count column (replaces trial_count) and copy existing data
+    await pool.query(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'users' AND column_name = 'session_count'
+        ) THEN
+          ALTER TABLE users ADD COLUMN session_count INTEGER DEFAULT 3;
+          -- Migrate data from trial_count if it exists
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns 
+            WHERE table_name = 'users' AND column_name = 'trial_count'
+          ) THEN
+            UPDATE users SET session_count = trial_count WHERE trial_count IS NOT NULL;
+          END IF;
+        END IF;
+      END $$;
+    `);
+
+    // Add premium_expires_at column to users table
+    await pool.query(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'users' AND column_name = 'premium_expires_at'
+        ) THEN
+          ALTER TABLE users ADD COLUMN premium_expires_at TIMESTAMP;
+        END IF;
+      END $$;
+    `);
+
+    // Add sessions_requested column to payments table
+    await pool.query(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'payments' AND column_name = 'sessions_requested'
+        ) THEN
+          ALTER TABLE payments ADD COLUMN sessions_requested INTEGER;
+        END IF;
+      END $$;
+    `);
+
+    // Add package_type column to payments table (for pay-per-use packs)
+    await pool.query(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns 
+          WHERE table_name = 'payments' AND column_name = 'package_type'
+        ) THEN
+          ALTER TABLE payments ADD COLUMN package_type VARCHAR(30) DEFAULT 'premium';
+        END IF;
+      END $$;
+    `);
+
     // Set default admin account
     await pool.query(`
       UPDATE users SET role = 'admin' WHERE email = 'admin@gmail.com' AND role != 'admin'
@@ -284,6 +344,14 @@ async function initializeDatabase() {
     await pool.query(
       `CREATE INDEX IF NOT EXISTS idx_meetings_is_published ON meetings(is_published)`,
     );
+
+    // 🔧 Reset sequences to prevent "duplicate key" errors after manual data inserts
+    await pool.query(`
+      SELECT setval('payments_id_seq', COALESCE((SELECT MAX(id) FROM payments), 0) + 1, false)
+    `);
+    await pool.query(`
+      SELECT setval('users_id_seq', COALESCE((SELECT MAX(id) FROM users), 0) + 1, false)
+    `);
 
     console.log("✅ PostgreSQL schema initialized");
   } catch (error) {

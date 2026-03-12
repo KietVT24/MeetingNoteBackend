@@ -25,7 +25,7 @@ export const authenticate = async (req, res, next) => {
       email: user.email,
       name: user.name,
       isPremium: user.is_premium,
-      trialCount: user.trial_count,
+      sessionCount: user.session_count ?? user.trial_count ?? 0,
       role: user.role || 'user',
       paymentStatus: user.payment_status
     };
@@ -73,23 +73,24 @@ export const checkUsageLimit = async (req, res, next) => {
     }
 
     // Check if user can use service
-    const canUse = user.is_premium || user.trial_count > 0;
+    const sessionCount = user.session_count ?? user.trial_count ?? 0;
+    const canUse = user.is_premium || sessionCount > 0;
 
     if (!canUse) {
       return res.status(403).json({ 
-        error: 'Bạn đã hết lượt dùng thử. Vui lòng nâng cấp lên Premium để tiếp tục sử dụng.',
+        error: 'Bạn đã hết lượt dùng. Vui lòng mua thêm lượt hoặc nâng cấp Premium.',
         upgradeRequired: true,
-        trialCount: user.trial_count,
+        sessionCount,
         isPremium: user.is_premium
       });
     }
 
-    // Decrement trial count if not premium
+    // Decrement session count if not premium
     if (!user.is_premium) {
-      const updated = await User.decrementTrialCount(userId);
+      const updated = await User.decrementSessionCount(userId);
       req.usageTracked = true;
-      req.remainingTrials = updated?.trial_count || 0;
-      console.log(`✅ Usage tracked for user ${userId}, remaining: ${req.remainingTrials}`);
+      req.remainingSessions = updated?.session_count ?? 0;
+      console.log(`✅ Usage tracked for user ${userId}, remaining: ${req.remainingSessions}`);
     }
 
     next();
@@ -118,7 +119,7 @@ export const optionalAuth = async (req, res, next) => {
           email: user.email,
           name: user.name,
           isPremium: user.is_premium,
-          trialCount: user.trial_count,
+          sessionCount: user.session_count ?? user.trial_count ?? 0,
           role: user.role || 'user',
           paymentStatus: user.payment_status
         };

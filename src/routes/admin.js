@@ -16,4 +16,15 @@ router.get('/pending-payments', AdminController.getPendingPayments);
 router.post('/approve-payment/:userId', AdminController.approvePayment);
 router.post('/reject-payment/:userId', AdminController.rejectPayment);
 
+// Role management
+router.put('/update-role/:userId', AdminController.updateUserRole);
+
+// Premium management (manual toggle)
+router.post('/set-premium/:userId', AdminController.setUserPremium);
+
+// Session pack management
+router.get('/pending-packs', AdminController.getPendingPacks);
+router.post('/approve-pack/:paymentId', AdminController.approvePackPayment);
+router.post('/reject-pack/:paymentId', AdminController.rejectPackPayment);
+
 export default router;
